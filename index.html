@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>All Sets Pack Opener</title>
+<style>
+  body { font-family: sans-serif; background: #1b1b2f; color: #fff; text-align: center; margin: 0; padding: 16px; }
+  h1 { font-size: 22px; }
+  select { font-size: 16px; padding: 10px; width: 100%; max-width: 360px; border-radius: 8px; }
+  button { font-size: 18px; padding: 14px 22px; border: 0; border-radius: 8px; background: #f5c542; color: #000; margin: 8px; }
+  button.alt { background: #444; color: #fff; font-size: 14px; }
+  #stage img { width: 78%; max-width: 330px; border-radius: 10px; margin-top: 16px; }
+  .reverse img { box-shadow: 0 0 16px 5px #7fd6ff; }
+  .holo img { box-shadow: 0 0 16px 5px #ffd700; }
+  #label, #counter { margin-top: 8px; min-height: 20px; }
+  #history { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+  #history img { width: 86px; border-radius: 5px; }
+</style>
+</head>
+<body>
+<h1>Pokémon Pack Opener</h1>
+<select id="set" disabled><option value="">Choose a set</option></select>
+<p id="status">Loading set list...</p>
+<button id="open" disabled>Open a new pack</button>
+<div id="stage"></div>
+<div id="label"></div>
+<div id="counter"></div>
+<button id="next" hidden>Reveal next card</button>
+<div><button class="alt" id="show" hidden>Show or hide revealed cards</button></div>
+<div id="history"></div>
+<p style="font-size:12px;opacity:.7;margin-top:28px">A free, unofficial fan project for challenge runs. Not affiliated with or endorsed by Nintendo, Creatures, GAME FREAK or The Pokémon Company. Card names and images belong to their owners. Pack odds are approximate.</p>
+
+<script>
+const BASE = 'https://raw.githubusercontent.com/PokemonTCG/pokemon-tcg-data/master/';
+const CARD_BACK = 'https://images.pokemontcg.io/cardback.png';
+const $ = id => document.getElementById(id);
+
+let sets = [], current = null, cards = [], byId = {}, pack = [], revealed = 0, showing = false;
+const used = new Set();
+
+// Pack layout by era: [commons, uncommons, reverse holos]. One rare slot is always added last.
+function layout(set) {
+  if (['Base', 'Gym', 'Neo'].includes(set.series) && set.id !== 'base6') return [7, 3, 0];
+  if (set.id === 'base6') return [6, 3, 1];
+  if (['E-Card', 'EX'].includes(set.series)) return [5, 2, 1];
+  if (['Scarlet & Violet', 'Mega Evolution'].includes(set.series)) return [4, 3, 2];
+  return [5, 3, 1];
+}
+
+function pick(list) {
+  let left = list.filter(c => !used.has(c.id));
+  if (!left.length) left = cards.filter(c => !used.has(c.id));
+  const c = left[Math.floor(Math.random() * left.length)];
+  used.add(c.id);
+  return c;
+}
+
+function buildPack() {
+  used.clear();
+  const of = r => cards.filter(c => c.rarity === r);
+  const commons = of('Common'), uncommons = of('Uncommon');
+  const mons = commons.filter(c => c.supertype === 'Pokémon');
+  const rares = of('Rare'), holos = of('Rare Holo');
+  const special = cards.filter(c => c.rarity && !['Common', 'Uncommon', 'Rare', 'Rare Holo', 'Promo'].includes(c.rarity));
+  const [nc, nu, nr] = layout(current);
+  const p = [];
+  const add = (list, tag) => p.push({ id: pick(list).id, tag });
+  add(mons, ''); add(mons, '');
+  for (let i = 2; i < nc; i++) add(commons, '');
+  for (let i = 0; i < nu; i++) add(uncommons, '');
+  for (let i = 0; i < nr; i++) add([...commons, ...uncommons, ...rares, ...holos], 'reverse');
+  const roll = Math.random();
+  let list = roll < 0.1 ? special : roll < 0.4 ? holos : rares;
+  if (!list.length) list = rares.length ? rares : holos.length ? holos : special;
+  add(list, list === rares ? '' : 'holo');
+  return p;
+}
+
+const key = () => 'all_sets_pack_' + current.id;
+
+function save() {
+  try {
+    localStorage.setItem(key(), JSON.stringify({ pack, revealed }));
+    localStorage.setItem('all_sets_last', current.id);
+  } catch (e) {}
+}
+
+function load() {
+  pack = []; revealed = 0; showing = false;
+  try {
+    const s = JSON.parse(localStorage.getItem(key()));
+    if (s && s.pack.every(x => byId[x.id])) { pack = s.pack; revealed = s.revealed; }
+  } catch (e) {}
+}
+
+function render() {
+  const has = pack.length > 0;
+  $('next').hidden = !has || revealed >= pack.length;
+  $('show').hidden = revealed === 0;
+  $('counter').textContent = has ? revealed + ' of ' + pack.length + ' cards revealed' : '';
+  $('stage').innerHTML = '';
+  $('label').textContent = '';
+  if (has) {
+    const slot = revealed ? pack[revealed - 1] : null;
+    const card = slot ? byId[slot.id] : null;
+    const box = document.createElement('div');
+    box.className = slot ? slot.tag : '';
+    const img = document.createElement('img');
+    img.src = card ? card.images.large : CARD_BACK;
+    img.alt = card ? card.name : 'Card back';
+    if (!card) img.onclick = reveal;
+    box.appendChild(img);
+    $('stage').appendChild(box);
+    $('label').textContent = card
+      ? card.name + ' (' + card.supertype + ')' + (slot.tag === 'reverse' ? ' - Reverse Holo' : slot.tag === 'holo' ? ' - Holo or better' : '')
+      : 'Tap to reveal your first card.';
+  }
+  $('history').innerHTML = '';
+  if (showing) {
+    for (const s of pack.slice(0, revealed)) {
+      const img = document.createElement('img');
+      img.src = byId[s.id].images.small;
+      img.alt = byId[s.id].name;
+      $('history').appendChild(img);
+    }
+  }
+}
+
+function reveal() {
+  if (revealed < pack.length) { revealed++; save(); render(); }
+}
+
+async function getJson(path) {
+  const r = await fetch(BASE + path);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+async function chooseSet(id) {
+  current = null; pack = []; revealed = 0; showing = false;
+  $('open').disabled = true;
+  render();
+  if (!id) return;
+  $('status').textContent = 'Loading cards...';
+  try {
+    const data = await getJson('cards/en/' + id + '.json');
+    if ($('set').value !== id) return; // another set was chosen while loading
+    const count = r => data.filter(c => c.rarity === r).length;
+    if (count('Common') < 8 || !count('Uncommon')) {
+      $('status').textContent = 'This one is a promo or bonus set, not a booster pack. Pick another.';
+      return;
+    }
+    current = sets.find(s => s.id === id);
+    cards = data;
+    byId = {};
+    for (const c of cards) byId[c.id] = c;
+    load();
+    $('status').textContent = current.name + ': ' + cards.length + ' cards loaded.';
+    $('open').disabled = false;
+    render();
+  } catch (e) {
+    $('status').textContent = 'Could not load that set. Check your internet and pick it again.';
+  }
+}
+
+$('next').onclick = reveal;
+$('show').onclick = () => { showing = !showing; render(); };
+$('open').onclick = () => {
+  if (pack.length && revealed < pack.length && !confirm('This pack still has hidden cards. Open a new one anyway?')) return;
+  pack = buildPack(); revealed = 0; showing = false; save(); render();
+};
+$('set').onchange = e => chooseSet(e.target.value);
+
+getJson('sets/en.json').then(data => {
+  sets = data.sort((a, b) => a.releaseDate.localeCompare(b.releaseDate));
+  for (const s of sets) {
+    const o = document.createElement('option');
+    o.value = s.id;
+    o.textContent = s.name + ' (' + s.releaseDate.slice(0, 4) + ')';
+    $('set').appendChild(o);
+  }
+  $('set').disabled = false;
+  $('status').textContent = 'Pick a set.';
+  let last = null;
+  try { last = localStorage.getItem('all_sets_last'); } catch (e) {}
+  if (last && sets.some(s => s.id === last)) { $('set').value = last; chooseSet(last); }
+}).catch(() => {
+  $('status').textContent = 'Could not load the set list. Check your internet connection.';
+});
+</script>
+</body>
+</html>
